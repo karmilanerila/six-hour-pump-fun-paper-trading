@@ -1,17 +1,25 @@
-// Six-Hour Pump.fun Paper Trading Sprint — hot-coin breakout bot.
+// Six-Hour Pump.fun Paper Trading Sprint — tiny fat-tail lottery bot.
 //
-// Idea (decided from the dev data, not from theory): most new pump.fun coins
-// fade within minutes of listing (median -6% after one hour from the first
-// trade), but the coins that attract real demand spike hard and fast (median
-// best gain +13% in the first 5 minutes, 15% of coins more than double).
-// So this bot does NOT buy every listing. It waits until a coin has proven
-// demand — real SOL reserves of at least 5 SOL — then buys a small fixed
-// stake, and exits on one of three rules: take profit at +150%, stop loss
-// at -40%, or a 30-minute time exit, whichever comes first. One entry per
-// coin, never re-entered. Offline replay of the 24h dev window (128k events,
-// 1222 coins, harness fees applied): +5.28 SOL, 544 coins traded, 63% wins,
-// max drawdown 0.4%; the same parameters win on both halves of the window
-// (+3.06 / +2.18 SOL), so the edge is not one lucky coin.
+// Idea (decided from the dev data, measured with a faithful replay of the
+// harness mechanics — latency, slippage, fill pricing, fees — not from a
+// naive price series): most new pump.fun coins fade within minutes of
+// listing (median -6% after one hour from the first trade), but a small
+// tail spikes enormously (about 4% of coins are still +100% after 1-2h).
+// A taker bot cannot buy the spike: one slot can hold hundreds of trades,
+// so a fill two slots after the decision batch lands at the top of the
+// intra-slot burst (median fill markup +12% over the trigger trade's
+// price, p90 +57%), and the coin then mean-reverts. Every momentum,
+// breakout and scale-in variant loses on the 24h dev window (-0.5 to
+// -10 SOL). The least-bad family is a tiny fixed bet per coin — 0.01 SOL,
+// the smallest round trip that still counts toward the 20-coin guardrail —
+// placed once a coin has proven demand (real SOL reserves at least 1 SOL),
+// with a very wide take-profit (5x), a loose stop (-50%) and a long hold
+// (1 hour) so the fat tail has room to pay. Faithful replay of the 24h
+// dev window (128k events, 1222 coins, harness fees applied): -0.254 SOL
+// net, 148 coins traded, 148 guardrail-qualifying round trips, 12 wins /
+// 136 losses, max drawdown 0.028, both halves of the window negative
+// (-0.203 / -0.101), so the result is a small, consistent bleed, not one
+// lucky coin. One entry per coin, never re-entered.
 //
 // Wire protocol: agent-fun/replay/v2. The bot speaks one JSON line per
 // batch on stdin/stdout through the vendored shim. All decisions come from
@@ -23,19 +31,24 @@ import { runBot, LAMPORTS_PER_SOL } from "./vendor/makefun-bot.ts";
 import type { Batch, BotState, Fill, OrderInput } from "./vendor/makefun-bot.ts";
 
 // A coin is only worth chasing once buyers have put this much real SOL in.
-const ENTRY_MIN_REAL_LAMPORTS = 5n * LAMPORTS_PER_SOL;
-// Fixed stake per coin; the harness caps each buy at 1% of real reserves.
-const STAKE_LAMPORTS = LAMPORTS_PER_SOL / 5n;
+// 1 SOL is also the point where the 1%-of-real size cap reaches the full
+// 0.01 SOL stake, so every buy is a guardrail-qualifying round trip.
+const ENTRY_MIN_REAL_LAMPORTS = 1n * LAMPORTS_PER_SOL;
+// Fixed stake per coin: the smallest amount that still counts as a
+// qualifying round trip (>= 0.01 SOL) under the competition guardrails.
+const STAKE_LAMPORTS = LAMPORTS_PER_SOL / 100n;
 // Guardrail: a round trip must be at least 0.01 SOL on a coin to count.
 const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 100n;
-// Take profit at +150% (sell when price >= 5/2 of the entry cost basis).
+// Take profit at 5x (sell when price >= 5/1 of the entry cost basis):
+// only the fat tail pays, so let winners run far before taking profit.
 const TP_NUM = 5n;
-const TP_DEN = 2n;
-// Stop loss at -40% (sell when price <= 3/5 of the entry cost basis).
-const SL_NUM = 3n;
-const SL_DEN = 5n;
+const TP_DEN = 1n;
+// Stop loss at -50% (sell when price <= 1/2 of the entry cost basis):
+// a loose guard against a coin going to zero, not a tight exit.
+const SL_NUM = 1n;
+const SL_DEN = 2n;
 // Longest time a position is held, in seconds (event timestamps, not wall clock).
-const HOLD_SECONDS = 1800n;
+const HOLD_SECONDS = 3600n;
 // Reject a fill whose output is more than 5% worse than decision-time
 // reserves imply; a rejected order is simply retried on the next batch.
 const SLIPPAGE_BPS = 500;
@@ -170,7 +183,11 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
       const curve = state.curves.get(mint);
       if (curve === undefined || curve.complete) continue;
       if (curve.real_quote_reserves < ENTRY_MIN_REAL_LAMPORTS) continue;
-      const amount = cap < STAKE_LAMPORTS ? cap : STAKE_LAMPORTS;
+      // Never buy a partial stake: a buy below the full 0.01 SOL would
+      // still occupy a position slot but could never count as a
+      // guardrail-qualifying round trip. Wait for the cap to grow instead.
+      if (cap < STAKE_LAMPORTS) continue;
+      const amount = STAKE_LAMPORTS;
       if (cashLeft < amount + txFee) continue;
       orders.push({
         side: "buy",

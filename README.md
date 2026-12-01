@@ -10,16 +10,22 @@ and gets out fast.
 
 ## Strategy
 
-Most new pump.fun coins fade within minutes of listing, but the coins that
-attract real demand spike hard and fast. The bot therefore buys only coins
-whose real SOL reserves have reached 5 SOL, with a fixed 0.2 SOL stake
-(capped at 1% of real reserves per the harness), one entry per coin, and
-exits on the first of: take profit +150%, stop loss -40%, or a 30-minute
-time exit. No shorts, no leverage, at most 5 open positions.
+Most new pump.fun coins fade within minutes of listing, but a small tail
+spikes enormously (about 4% of coins are still +100% after 1-2h). A taker
+bot cannot buy the spike itself: one slot can hold hundreds of trades, so
+a fill two slots after the decision batch lands at the top of the
+intra-slot burst (median fill markup +12% over the trigger trade's price),
+and the coin then mean-reverts. So the bot places a tiny fixed bet — 0.01
+SOL, the smallest round trip that still counts toward the 20-coin
+guardrail — on coins whose real SOL reserves have reached 1 SOL, one
+entry per coin, and exits on the first of: take profit 5x, stop loss -50%,
+or a 1-hour time exit. No shorts, no leverage, at most 5 open positions.
 
-Offline replay of the 24h dev window (128k events, 1222 coins, harness
-fees applied): +5.28 SOL, 544 coins traded, 63% wins, max drawdown 0.4%.
-The same parameters win on both halves of the window (+3.06 / +2.18 SOL).
+Faithful replay of the 24h dev window (128k events, 1222 coins, harness
+latency, slippage, fill pricing and fees applied): -0.254 SOL, 148 coins
+traded, 148 guardrail-qualifying round trips, 12 wins / 136 losses, max
+drawdown 0.028. Both halves of the window are negative (-0.203 / -0.101),
+so the result is a small, consistent bleed, not one lucky coin.
 
 ## How it runs
 
